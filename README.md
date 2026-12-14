@@ -1,44 +1,59 @@
-# 🚗 Balance Car (基于 STM32 的双轮自平衡小车)
+# STM32 双轮自平衡小车
 
-![Platform](https://img.shields.io/badge/Platform-STM32-blue?style=flat-square&logo=STMicroelectronics)
-![Tool](https://img.shields.io/badge/Tool-MDK--ARM-green?style=flat-square&logo=arm)
-![CubeMX](https://img.shields.io/badge/STM32CubeMX-✔-orange?style=flat-square&logo=stmicroelectronics)
+STM32F103C8T6 读取 MPU6050 的姿态数据与左右轮编码器反馈，分别计算直立、速度和转向控制量，再通过 TB6612FNG 驱动两侧电机。小车支持蓝牙遥控和超声波避障。
 
-## 📖 项目简介
-本项目基于 **STM32F103C8T6** 单片机，结合 **MPU6050 姿态传感器**、**PID 控制算法**、**TB6612 电机驱动模块** 等，实现了双轮自平衡小车的设计。  
-系统具备 **自平衡控制、蓝牙遥控、自动避障** 三大功能，可作为嵌入式开发、传感器应用与控制算法学习的综合性案例。  
+[控制主程序](user_main/user_main.c) · [PID 实现](pid/pid.c) · [电机驱动](TB6612FNG/motor.c) · [PCB 工程](pcb/Balance_Car.eprj)
 
----
+## 平衡控制
 
-## 🔧 系统功能
-- **自平衡控制**：MPU6050 姿态检测 + PID 控制电机  
-- **避障模式**：HC-SR04 超声波模块检测障碍物并自动规避  
-- **蓝牙遥控**：JDY-31 蓝牙模块 + 手机 APP 控制  
-- **OLED 显示**：实时显示姿态、状态、电量等信息  
+在 [user_main.c](user_main/user_main.c) 中，从 `HAL_GPIO_EXTI_Callback()` 可以看到传感器反馈如何转换为两路 PWM。
 
----
+| 控制环 | 输入 | 函数 |
+| --- | --- | --- |
+| 直立 | 俯仰角、机械平衡角和角速度 | `balance_UP()` |
+| 速度 | 左右轮编码器反馈和目标速度 | `velocity_UP()` |
+| 转向 | 偏航角速度和目标转向量 | `Turn_UP()` |
 
-## 🛠️ 硬件组成
-| 模块              | 功能说明                 |
-|-------------------|--------------------------|
-| STM32F103C8T6     | 主控芯片，ARM Cortex-M3 |
-| MPU6050           | 六轴姿态传感器          |
-| HC-SR04           | 超声波测距模块          |
-| TB6612FNG         | 电机驱动模块            |
-| JGB37-520         | 编码电机（带测速）      |
-| JDY-31            | 蓝牙通信模块            |
-| OLED 0.96"        | 信息显示                |
-| TPS5450 / AMS1117 | 电源管理芯片            |
+两轮共用直立和速度控制量，转向量分别加到左轮、从右轮减去。
 
----
+```c
+Moto1 = Balance_Pwm - Velocity_Pwm + Turn_Pwm;
+Moto2 = Balance_Pwm - Velocity_Pwm - Turn_Pwm;
+```
 
-## ⚙️ 软件设计
-- **传感器数据采集**：I2C 获取 MPU6050 姿态数据，超声波捕获距离  
-- **PID 控制算法**：
-  - 直立环：保持车体平衡  
-  - 速度环：稳定小车运动速度  
-  - 转向环：实现方向控制  
-- **蓝牙通信**：串口中断方式收发数据，实现手机 APP 遥控  
-- **OLED 显示**：I2C 实时显示工作模式和姿态数据
+## 遥控与避障
 
----
+JDY-31 通过 USART2 传输单字节指令。串口接收回调将指令交给 `BluetoothCMD()`，对应关系如下。
+
+| 左 | 中 | 右 |
+| --- | --- | --- |
+| `H` 左前 | `A` 前进 | `B` 右前 |
+| `G` 左转 | `Z` 停止 | `C` 右转 |
+| `F` 左后 | `E` 后退 | `D` 右后 |
+
+避障模式下，[HC-SR04 驱动](hcsr04/hcsr04.c) 负责测距，`Mode_State()` 根据障碍标志调整目标速度和转向量。OLED 显示当前模式、姿态和电池电压。
+
+## 硬件组成
+
+| 模块 | 用途 |
+| --- | --- |
+| STM32F103C8T6 | 主控，ARM Cortex-M3 |
+| [MPU6050](mpu6050/) | 六轴姿态检测 |
+| HC-SR04 | 超声波测距 |
+| TB6612FNG 与 JGB37-520 编码电机 | 双轮驱动与测速 |
+| JDY-31 | 手机蓝牙遥控 |
+| [0.96 英寸 OLED](OLED/) | 状态显示 |
+| TPS5450 与 AMS1117 | 电源管理 |
+
+## 构建固件
+
+需要 CMake 3.29 或更高版本，以及 Arm GNU 工具链（`arm-none-eabi-gcc`、`g++` 和 `objcopy` 的交叉编译版本）。在仓库根目录运行以下命令。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+```
+
+单配置生成器会在 `build/` 下生成 `Balance_Car.elf`、`Balance_Car.hex` 和 `Balance_Car.bin`。外设配置见 [Balance_Car.ioc](Balance_Car.ioc)，构建规则见 [CMakeLists.txt](CMakeLists.txt)。
+
+仓库中已有 `cmake-build-debug/`。首次在本机配置时，使用新的 `build/` 目录可避免沿用旧的 CMake 缓存。
